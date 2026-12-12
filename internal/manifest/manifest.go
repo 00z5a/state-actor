@@ -83,6 +83,9 @@ type Flags struct {
 	// --mdbx-fill); empty/"fresh" for every other client.
 	MdbxFillProfile string `json:"mdbx_fill_profile,omitempty"`
 	MdbxFill        string `json:"mdbx_fill,omitempty"`
+	// AutofillProfile is --autofill-profile ("mainnet" when empty: the default, and
+	// what reproduce used before the field was recorded).
+	AutofillProfile string `json:"autofill_profile,omitempty"`
 	// StorageModel is --storage-model ("normal" when empty, i.e. before the flag existed).
 	StorageModel string `json:"storage_model,omitempty"`
 	// AccountModel is --account-model ("normal" when empty, i.e. before the flag existed).

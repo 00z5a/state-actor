@@ -236,6 +236,11 @@
   `--archive`).
 
 ### Fixed
+- **`reproduce` restores `--autofill-profile`.** The manifest did not record
+  the flag, so a run made with `--autofill-profile accounts` was regenerated
+  with the default `mainnet` profile and ended in a state-root `MISMATCH`.
+  The manifest now records it as `autofill_profile`; a manifest without the
+  field is still reproduced as `mainnet`.
 - **No generated account is empty any more (nonce 0, balance 0, no code).**
   EIP-7523 forbids an empty account in the genesis of a chain merged at
   genesis, and mainnet holds none. Two paths wrote them.

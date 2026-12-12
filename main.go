@@ -504,6 +504,7 @@ func generate(reproducedFrom string) *generator.Stats {
 			SpecPath:        *specFile,
 			MdbxFillProfile: *mdbxFillProfile,
 			MdbxFill:        *mdbxFill,
+			AutofillProfile: *autofillProfile,
 			StorageModel:    *storageModel,
 			AccountModel:    *accountModel,
 		},
@@ -649,6 +650,12 @@ func reproduce(args []string) {
 		*mdbxFillProfile = "fresh"
 	}
 	*mdbxFill = m.Flags.MdbxFill
+	// Empty in manifests written before the profile was recorded; "mainnet" is
+	// the flag default.
+	*autofillProfile = m.Flags.AutofillProfile
+	if *autofillProfile == "" {
+		*autofillProfile = "mainnet"
+	}
 	// Empty in manifests from before --storage-model existed; "normal" is that era's only behavior.
 	*storageModel = m.Flags.StorageModel
 	if *storageModel == "" {

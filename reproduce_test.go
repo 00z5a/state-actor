@@ -82,6 +82,26 @@ func TestReproduceRoundTripMatchesStateRoot(t *testing.T) {
 	}
 }
 
+// TestReproduceRestoresAutofillProfile covers a non-default --autofill-profile:
+// reproduce must regenerate with the recorded profile, not the flag default.
+func TestReproduceRestoresAutofillProfile(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping reproduce round-trip e2e in short mode")
+	}
+	bin := buildStateActor(t)
+	manifestPath, _ := generateGeth(t, bin, filepath.Join(t.TempDir(), "orig", "chaindata"),
+		"--autofill-profile", "accounts")
+
+	reproDB := filepath.Join(t.TempDir(), "repro", "chaindata")
+	out, err := exec.Command(bin, "reproduce", "--manifest", manifestPath, "--db", reproDB).CombinedOutput()
+	if err != nil {
+		t.Fatalf("reproduce exited non-zero: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "Reproduction: PASS") {
+		t.Errorf("expected 'Reproduction: PASS'; got:\n%s", out)
+	}
+}
+
 // TestReproduceWallClockSeedRoundTrip pins the headline property: a --seed=0 run
 // (non-reproducible inputs) reproduces exactly, because the manifest captured the
 // resolved concrete seed.
