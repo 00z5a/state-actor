@@ -183,6 +183,20 @@ func (g *Generator) generateStreamingBinary() (retStats *Stats, retErr error) {
 		log.Printf("NOTE: --commit-interval is ignored (binary stack trie computes root from sorted entries)")
 	}
 
+	// Same check the MPT entry points run. It also folds the --spec accounts
+	// and code into GenesisAccounts/GenesisCode; their storage stays on PreAlloc.
+	if err := g.config.Validate(); err != nil {
+		return nil, err
+	}
+
+	// The binary trie keeps a balance in 16 bytes; a larger one would be cut.
+	for _, pe := range g.config.PreAlloc {
+		if pe.Account.Balance.BitLen() > 128 {
+			return nil, fmt.Errorf("spec entity %s: balance %s does not fit the 16-byte balance of the binary trie",
+				pe.Address.Hex(), pe.Account.Balance)
+		}
+	}
+
 	// Note: We use g.writer (StateWriter) for final output, not batchWriter
 
 	// Background goroutine writes code entries ("c" + keccak256(code)) during
@@ -249,6 +263,25 @@ func (g *Generator) generateStreamingBinary() (retStats *Stats, retErr error) {
 	// use the sum (totalEntries).
 	var preambleEntries, contractEntries int64
 
+	// The --target-size trim in Phase 2 must not drop the genesis alloc or the
+	// spec entries, so those also go to a second sort DB, from which Phase 2
+	// continues after the trim.
+	var pinnedDB ethdb.KeyValueStore
+	var pinnedBatch ethdb.Batch
+	if g.config.TargetSize > 0 {
+		pinnedDir, err := os.MkdirTemp("", "state-actor-pinned-*")
+		if err != nil {
+			return nil, fmt.Errorf("failed to create temp dir: %w", err)
+		}
+		defer os.RemoveAll(pinnedDir)
+		db, err := pebble.New(pinnedDir, 16, 16, "temp/pinned/", false)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create temp sort DB: %w", err)
+		}
+		defer db.Close()
+		pinnedDB, pinnedBatch = db, db.NewBatch()
+	}
+
 	// writeEntries writes a batch of trie entries to the temp DB, incrementing
 	// the caller-supplied counter (either &preambleEntries or &contractEntries).
 	writeEntries := func(entries []trieEntry, counter *int64) error {
@@ -276,6 +309,28 @@ func (g *Generator) generateStreamingBinary() (retStats *Stats, retErr error) {
 	// then writeEntries drains it, then we reset to reuse the backing array.
 	var entryBuf []trieEntry
 
+	// writePinned writes genesis alloc and spec entries.
+	writePinned := func(entries []trieEntry) error {
+		if err := writeEntries(entries, &preambleEntries); err != nil {
+			return err
+		}
+		if pinnedBatch == nil {
+			return nil
+		}
+		for i := range entries {
+			if err := pinnedBatch.Put(entries[i].Key[:], entries[i].Value[:]); err != nil {
+				return err
+			}
+		}
+		if pinnedBatch.ValueSize() >= 64*1024*1024 {
+			if err := pinnedBatch.Write(); err != nil {
+				return err
+			}
+			pinnedBatch.Reset()
+		}
+		return nil
+	}
+
 	// 1a. Genesis alloc accounts.
 	for addr, acc := range g.config.GenesisAccounts {
 		genesisAddrs[addr] = true
@@ -298,7 +353,7 @@ func (g *Generator) generateStreamingBinary() (retStats *Stats, retErr error) {
 		}
 
 		entryBuf = collectAccountEntries(addr, acc, len(ad.code), ad.code, ad.storage, entryBuf[:0])
-		if err := writeEntries(entryBuf, &preambleEntries); err != nil {
+		if err := writePinned(entryBuf); err != nil {
 			return nil, fmt.Errorf("failed to write genesis trie entries: %w", err)
 		}
 		snapCh <- snapshotWork{acc: ad}
@@ -313,6 +368,31 @@ func (g *Generator) generateStreamingBinary() (retStats *Stats, retErr error) {
 	if g.config.Verbose && len(g.config.GenesisAccounts) > 0 {
 		log.Printf("Included %d genesis alloc accounts (%d EOAs, %d contracts)",
 			len(g.config.GenesisAccounts), stats.AccountsCreated, stats.ContractsCreated)
+	}
+
+	// Spec storage is a lazy iterator that can be far larger than RAM, so it
+	// goes slot by slot into the sorter. Zero values are absent slots, as in
+	// the MPT writers.
+	slotProgress := g.config.Progress.SlotMeter().Worker()
+	for i := range g.config.PreAlloc {
+		pe := &g.config.PreAlloc[i]
+		if pe.Storage == nil {
+			continue
+		}
+		var werr error
+		pe.Storage(func(key, value common.Hash) bool {
+			if value == (common.Hash{}) {
+				return true
+			}
+			entryBuf = collectStorageEntry(pe.Address, storageSlot{Key: key, Value: value}, entryBuf[:0])
+			werr = writePinned(entryBuf)
+			stats.StorageSlotsCreated++
+			slotProgress.Slot()
+			return werr == nil
+		})
+		if werr != nil {
+			return nil, fmt.Errorf("failed to write spec storage trie entries: %w", werr)
+		}
 	}
 
 	plan := g.config.AutoFill
@@ -420,6 +500,12 @@ func (g *Generator) generateStreamingBinary() (retStats *Stats, retErr error) {
 
 	// --- Phase 2: Stream sorted entries from temp DB → compute root hash ---
 
+	if pinnedBatch != nil {
+		if err := pinnedBatch.Write(); err != nil {
+			return nil, fmt.Errorf("failed to flush temp batch: %w", err)
+		}
+	}
+
 	totalEntries := preambleEntries + contractEntries
 
 	g.config.Progress.Stage(fmt.Sprintf(
@@ -483,6 +569,9 @@ func (g *Generator) generateStreamingBinary() (retStats *Stats, retErr error) {
 		iter = &stoppableIterator{
 			Iterator:   iter,
 			shouldStop: tracker.ShouldStop,
+			pinned: func(start []byte) ethdb.Iterator {
+				return pinnedDB.NewIterator(nil, start)
+			},
 		}
 	}
 	// Outermost wrap: heartbeat on entries actually yielded to the builder

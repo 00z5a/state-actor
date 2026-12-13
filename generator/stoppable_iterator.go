@@ -15,19 +15,35 @@ import "github.com/ethereum/go-ethereum/ethdb"
 type stoppableIterator struct {
 	ethdb.Iterator
 	shouldStop func() bool
-	stopped    bool
+	// pinned, when set, iterates from start over the entries that a stop must
+	// not drop. The iterator moves on to them once shouldStop fires.
+	pinned  func(start []byte) ethdb.Iterator
+	stopped bool
+	read    bool // Next has returned an entry
 }
 
-// Next returns false as soon as the predicate fires. Once stopped,
-// subsequent calls stay false even if the predicate flips — iterators
-// are one-shot.
+// Next returns false as soon as the predicate fires, or, with pinned set,
+// only the pinned entries after that point. The predicate is not asked again
+// once it has fired — iterators are one-shot.
 func (s *stoppableIterator) Next() bool {
-	if s.stopped {
-		return false
-	}
-	if s.shouldStop != nil && s.shouldStop() {
+	if !s.stopped && s.shouldStop != nil && s.shouldStop() {
 		s.stopped = true
+		if s.pinned != nil {
+			// start is inclusive: key+0x00 is the first key after the last one
+			// read. Before the first Next, Key is not "the last one read": a
+			// Pebble iterator already sits on the first key.
+			var start []byte
+			if s.read {
+				start = append(append([]byte(nil), s.Iterator.Key()...), 0)
+			}
+			s.Iterator.Release()
+			s.Iterator = s.pinned(start)
+		}
+	}
+	if s.stopped && s.pinned == nil {
 		return false
 	}
-	return s.Iterator.Next()
+	ok := s.Iterator.Next()
+	s.read = s.read || ok
+	return ok
 }
